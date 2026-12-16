@@ -1,0 +1,96 @@
+# stone config: NGCD station files (CASE v2, release case_20260812, ngcd_v2609) -> daily netCDF
+# for WeatherGenerator, one file per NORA3 day definition (0606, 1818).
+#
+#   source ~/etc/profile_anemoi.sh
+#   cd ~/projects/stone
+#   python3 -m stone build --config config/ngcd_v2609_daily.toml --from 2015-12-31 --to 2023-01-02
+#
+# Day D is stamped at D 00:00 UTC, as the NORA3 daily Zarr stores. Names and units as the NORA3
+# Zarr variables (t2m, tp, mx2t, mn2t; K and kg m-2).
+
+[period]
+# label days, inclusive; --from/--to override. WeatherGenerator uses neither the first nor the
+# last days of a file: start one day before and end two days after the training period.
+start = 2015-12-31
+end = 2023-01-02
+
+[input]
+# NGCD station files: sourceId;lat;lon;elev;value;prid;dqc
+template = "/lustre/storeB/project/metkl/senorge2/case/case_real_v2/case_20260812/ngcd_v2609/%Y/%m/%d/ngcd_case_{var}_%Y%m%d.txt"
+separator = ";"
+na_values = ["NA"]
+columns = { id = "sourceId", lat = "lat", lon = "lon", elev = "elev", value = "value", qc = "dqc", provider = "prid" }
+qc_accept = [0]          # TITAN: only dqc = 0
+providers = "all"        # prid filter; "all" or a list
+day_shift = 0            # label day = file day + day_shift
+
+[geoinfo]
+file = "/lustre/storeB/project/nwp/weathergen/geoinfos/NORA3_forcings_with_topo_descriptors.nc"
+variables = "all"        # every (time, y, x) field except latitude/longitude
+latitude = "latitude"
+longitude = "longitude"
+sea_fraction = "SFX.FRAC_SEA"  # nearest cell all sea -> nearest cell with less sea
+sea_threshold = 1.0
+land_search_cells = 10   # search radius in cells for that land cell
+max_distance_km = 5.0    # farther from every cell centre = outside the grid (NaN geoinfo)
+elevation = "SFX.ZS"     # report: station altitude minus this field
+
+[output]
+dir = "/lustre/storeB/project/metkl/klinogrid/wg_daily_observations"
+position_warning_km = 1.0  # a station whose positions in the input differ by more is reported
+
+[global_attributes]
+source = "NGCD station files (TITAN quality control), CASE v2 case_20260812/ngcd_v2609, MET Norway"
+institution = "Norwegian Meteorological Institute (MET Norway)"
+
+# ---------------------------------------------------------------- 0606: D-1 06 UTC -> D 06 UTC
+[[file]]
+name = "0606"
+filename = "metno_ngcd_daily_0606_v1.nc"   # {start} and {end} (YYYYMMDD) may be used
+day_definition = "0606: D-1 06 UTC to D 06 UTC, labelled D, stamped D 00:00 UTC"
+
+  [[file.variable]]
+  name = "t2m"
+  var = "TG"
+  providers = [1, 2, 11, 21]   # 06->06 means only: frost TAMRR, frost/fmi/smhi TAMRR_06to06
+  offset = 273.15
+  units = "K"
+  standard_name = "air_temperature"
+  long_name = "daily mean 2 m air temperature"
+  cell_methods = "time: mean"
+  comment = "D-1 06 UTC to D 06 UTC (NGCD TG, prids 1, 2, 11, 21)"
+
+  [[file.variable]]
+  name = "tp"
+  var = "RR"
+  units = "kg m-2"
+  standard_name = "precipitation_amount"
+  long_name = "daily precipitation sum"
+  cell_methods = "time: sum"
+  comment = "D-1 06 UTC to D 06 UTC (NGCD RR, all prids)"
+
+# ---------------------------------------------------------------- 1818: D-1 18 UTC -> D 18 UTC
+[[file]]
+name = "1818"
+filename = "metno_ngcd_daily_1818_v1.nc"
+day_definition = "1818: D-1 18 UTC to D 18 UTC, labelled D, stamped D 00:00 UTC"
+
+  [[file.variable]]
+  name = "mx2t"
+  var = "TX"
+  offset = 273.15
+  units = "K"
+  standard_name = "air_temperature"
+  long_name = "daily maximum 2 m air temperature"
+  cell_methods = "time: maximum"
+  comment = "D-1 18 UTC to D 18 UTC (NGCD TX, all prids; ECA&D 'others' mix definitions)"
+
+  [[file.variable]]
+  name = "mn2t"
+  var = "TN"
+  offset = 273.15
+  units = "K"
+  standard_name = "air_temperature"
+  long_name = "daily minimum 2 m air temperature"
+  cell_methods = "time: minimum"
+  comment = "D-1 18 UTC to D 18 UTC (NGCD TN, all prids; ECA&D 'others' mix definitions)"
