@@ -31,13 +31,19 @@ latitude = "latitude"
 longitude = "longitude"
 sea_fraction = "SFX.FRAC_SEA"  # nearest cell all sea -> nearest cell with less sea
 sea_threshold = 1.0
-land_search_cells = 10   # search radius in cells for that land cell
+land_search_cells = 3    # search radius in cells (~9 km) for that land cell; none: keep the sea cell
 max_distance_km = 5.0    # farther from every cell centre = outside the grid (NaN geoinfo)
 elevation = "SFX.ZS"     # report: station altitude minus this field
 
 [output]
 dir = "/lustre/storeB/project/metkl/klinogrid/wg_daily_observations"
-position_warning_km = 1.0  # a station whose positions in the input differ by more is reported
+
+[stations]
+position_warning_km = 1.0  # a position this far from the station's main position is reported
+position_drop_km = 5.0     # ... and this far: its values are dropped
+merge_distance_km = 1.0    # stations this close (main positions) ...
+merge_elevation_m = 50.0   # ... and this close in elevation are one location
+priority = ["METSN", "FMI", "SMHI", "ECA"]  # id prefixes: which duplicate gives the value of a day
 
 [global_attributes]
 source = "NGCD station files (TITAN quality control), CASE v2 case_20260812/ngcd_v2609, MET Norway"

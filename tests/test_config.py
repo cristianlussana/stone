@@ -24,6 +24,10 @@ def test_ngcd_config():
         "ngcd_v2609/1961/01/02/ngcd_case_TG_19610102.txt")
     assert all(v.attrs["units"] == "K" for v in f1818.variables)
     assert cfg.geoinfo.sea_fraction == "SFX.FRAC_SEA" and cfg.geoinfo.elevation == "SFX.ZS"
+    assert cfg.geoinfo.land_search_cells == 3
+    st = cfg.stations
+    assert (st.warning_km, st.drop_km, st.merge_km, st.merge_elevation_m) == (1.0, 5.0, 1.0, 50.0)
+    assert st.priority == ["METSN", "FMI", "SMHI", "ECA"]
     assert cfg.output_dir == Path("/lustre/storeB/project/metkl/klinogrid/wg_daily_observations")
 
 

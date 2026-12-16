@@ -166,3 +166,34 @@ filename = "a.nc"
     assert "projection check OK" in out
     assert "cell (y=20, x=30), 0.00 km" in out and "elevation 300 m" in out
     assert "outside_grid" in out
+
+
+def test_merge_priority_and_far_positions(tmp_path):
+    from stone.stations import StationRules
+
+    root = tmp_path / "in"
+    geo = make_geo(tmp_path / "geo.nc")
+    # same site under three ids; ECA TX/TN-like split ids; one station with a far position
+    write_day(root, "RR", d(0), [line("ECA9", 20, 30, 7.0), line("FMI5:fmi", 20, 30, 2.0),
+                                 line("METSN5:0", 20, 30, 1.0), line("METSN8:0", 30, 50, 4.0)])
+    write_day(root, "RR", d(1), [line("ECA9", 20, 30, 7.0), line("FMI5:fmi", 20, 30, 2.0),
+                                 line("METSN8:0", 30, 50, 4.5)])
+    write_day(root, "RR", d(2), [line("ECA9", 20, 30, 7.0), line("METSN8:0", 30, 50, 5.0)])
+    write_day(root, "RR", d(3), [line("METSN8:0", 30, 50, 9.9, dlat=0.3)])  # ~33 km away
+    write_day(root, "TG", d(0), [line("ECA10", 20, 30, 1.5)])
+    cfg = make_config(tmp_path, geo, root)
+    cfg.stations = StationRules(warning_km=1.0, drop_km=5.0, merge_km=1.0, merge_elevation_m=50.0,
+                                priority=["METSN", "FMI", "SMHI", "ECA"])
+    cfg.files[0].variables[0].input.providers = None
+    out = build_file(cfg, cfg.files[0], d(0), d(3))
+    with xr.open_dataset(out) as ds:
+        assert list(ds.station_id.values) == ["METSN5:0", "METSN8:0"]
+        np.testing.assert_allclose(ds.tp.values[:, 0], [1.0, 2.0, 7.0, np.nan])
+        np.testing.assert_allclose(ds.tp.values[:, 1], [4.0, 4.5, 5.0, np.nan])
+        np.testing.assert_allclose(ds.t2m.values[0], [274.65, np.nan], atol=1e-4)
+    rows = list(csv.DictReader(open(tmp_path / "out" / "obs_0606_stations.csv")))
+    assert rows[0]["members"] == "METSN5:0=1 FMI5:fmi=1 ECA10=1 ECA9=1"
+    assert (rows[0]["first"], rows[0]["last"], rows[0]["n_tp"], rows[0]["n_t2m"]) == (
+        "2020-01-01", "2020-01-03", "3", "1")
+    assert rows[1]["warnings"] == "position_shift_33.4km dropped_1_values_far_position"
+    assert (rows[1]["last"], rows[1]["n_tp"]) == ("2020-01-03", "3")

@@ -5,7 +5,8 @@ Layout (see config/ngcd_v2609_daily.toml for a full example):
     [period]                 default label days, inclusive (CLI --from/--to override)
     [input]                  defaults for every input: template, separator, columns, QC
     [geoinfo]                gridded file with the geoinfo fields
-    [output]                 output folder, position-warning distance
+    [output]                 output folder
+    [stations]               position rules and merging of duplicate stations
     [[file]]                 one netCDF file per entry
       [[file.variable]]      one output variable per entry, from one input variable
 """
@@ -16,6 +17,8 @@ import datetime as dt
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from stone.stations import StationRules
 
 COLUMN_KEYS = ("id", "lat", "lon", "elev", "value")
 OPTIONAL_COLUMN_KEYS = ("qc", "provider")
@@ -77,7 +80,7 @@ class Config:
     start: dt.date | None
     end: dt.date | None
     output_dir: Path
-    position_warning_km: float
+    stations: StationRules
     geoinfo: GeoinfoSpec
     files: list[FileSpec]
     source: Path | None = None
@@ -218,11 +221,27 @@ def parse(raw: dict, source: Path | None = None) -> Config:
     if not files:
         raise ConfigError("no [[file]] entries")
 
+    st = raw.get("stations", {})
+    prio = st.get("priority", [])
+    if not isinstance(prio, list):
+        raise ConfigError("stations.priority: expected a list of id prefixes")
+
+    def _opt(key):
+        return float(st[key]) if st.get(key) is not None else None
+
+    rules = StationRules(
+        warning_km=float(st.get("position_warning_km", out.get("position_warning_km", 1.0))),
+        drop_km=_opt("position_drop_km"),
+        merge_km=_opt("merge_distance_km"),
+        merge_elevation_m=_opt("merge_elevation_m"),
+        priority=[str(p) for p in prio],
+    )
+
     return Config(
         start=start,
         end=end,
         output_dir=Path(out["dir"]),
-        position_warning_km=float(out.get("position_warning_km", 1.0)),
+        stations=rules,
         geoinfo=geoinfo,
         files=files,
         source=source,

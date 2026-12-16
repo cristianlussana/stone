@@ -1,14 +1,16 @@
 """Build one netCDF file (time × location) from daily station text files.
 
-Pass 1 reads every input file of the period and builds the station table (stations with at
-least one accepted value). Pass 2 reads them again, year by year, and writes the values.
-The file is written as <name>.part and renamed at the end.
+Every input file of the period is read once; the accepted values are kept in compact arrays
+(day, station/position key, value: 12 bytes per value). Then the station positions and the
+merging of duplicate stations are resolved (stone.stations), the geoinfo is looked up, and the
+values are written year by year. The file is written as <name>.part and renamed at the end.
 """
 
 from __future__ import annotations
 
 import csv
 import datetime as dt
+from array import array
 import logging
 import math
 import os
@@ -23,7 +25,7 @@ import stone
 from stone.config import Config, FileSpec
 from stone.geoinfo import CellMatch, GeoGrid
 from stone.reader import read_file
-from stone.stations import Location, StationTable
+from stone.stations import KeyTable, Location, resolve
 
 _log = logging.getLogger(__name__)
 
@@ -62,26 +64,31 @@ def build_file(
         raise BuildError(f"{final} exists (use --overwrite)")
     report = final.with_name(final.stem + "_stations.csv")
     days = days_between(start, end)
+    names = [v.name for v in fspec.variables]
     _log.info("[%s] %s: %s .. %s (%d days), variables %s", fspec.name, final.name, start, end,
-              len(days), [v.name for v in fspec.variables])
+              len(days), names)
 
-    # ---- pass 1: station table
-    table = StationTable()
-    counts = {v.name: Counter() for v in fspec.variables}
-    missing = {v.name: [] for v in fspec.variables}
+    # ---- read every input file once; values kept as (day, key, value) arrays per variable
+    table = KeyTable()
+    store = {n: (array("i"), array("i"), array("f")) for n in names}
+    counts = {n: Counter() for n in names}
+    missing = {n: [] for n in names}
     year = None
-    for day in days:
+    for di, day in enumerate(days):
         if day.year != year:
             year = day.year
-            _log.info("[%s] pass 1: %d", fspec.name, year)
+            _log.info("[%s] reading %d", fspec.name, year)
         for var in fspec.variables:
             path = var.input.path(day - dt.timedelta(days=var.input.day_shift))
             if not path.exists():
                 missing[var.name].append(str(path))
                 continue
             counts[var.name]["files"] += 1
+            dd, kk, vv = store[var.name]
             for rec in read_file(path, var.input, counts[var.name]):
-                table.add(rec.id, (rec.lat, rec.lon, rec.elev), day, var.name)
+                dd.append(di)
+                kk.append(table.key(rec.id, rec.lat, rec.lon, rec.elev, di))
+                vv.append(rec.value)
     for var in fspec.variables:
         c = counts[var.name]
         _log.info(
@@ -96,13 +103,18 @@ def build_file(
         if len(missing[var.name]) > MAX_MISSING_LISTED:
             _log.warning("[%s] ... %d more missing %s files", fspec.name,
                          len(missing[var.name]) - MAX_MISSING_LISTED, var.input.var)
-    if not table.stations:
+    if not table.keys:
         raise BuildError(f"[{fspec.name}] no accepted values in {start} .. {end}")
-    locations = table.locations(cfg.position_warning_km)
-    index = {loc.id: loc.index for loc in locations}
-    n_shift = sum(1 for loc in locations if loc.warnings)
-    _log.info("[%s] %d stations (%d moved more than %.1f km)", fspec.name, len(locations),
-              n_shift, cfg.position_warning_km)
+
+    # ---- positions, merging
+    res = resolve(table, cfg.stations)
+    locations = res.locations
+    nloc = len(locations)
+    n_ids = len({k[0] for k in table.keys})
+    n_merged = sum(1 for loc in locations if len(loc.members) > 1)
+    n_shift = sum(1 for loc in locations for w in loc.warnings if "position_shift" in w)
+    _log.info("[%s] %d station ids -> %d locations (%d with merged ids); %d ids moved more than "
+              "%.1f km", fspec.name, n_ids, nloc, n_merged, n_shift, cfg.stations.warning_km)
 
     # ---- geoinfo
     grid = GeoGrid(cfg.geoinfo)
@@ -110,47 +122,77 @@ def build_file(
     geo = grid.values(matches)
     n_out = sum(1 for m in matches if m.iy < 0)
     n_land = sum(1 for m in matches if m.moved_to_land)
-    _log.info("[%s] geoinfo: %d fields, %d stations outside the grid, %d moved sea -> land",
+    _log.info("[%s] geoinfo: %d fields, %d locations outside the grid, %d moved sea -> land",
               fspec.name, len(geo), n_out, n_land)
 
-    # ---- pass 2: write
+    # ---- write
     part = final.with_name(final.name + ".part")
     if part.exists():
         part.unlink()
     nc = _create(part, cfg, fspec, locations, grid, geo, len(days), start, end, command)
+    supplied = np.zeros(len(table.keys), dtype=np.int64)
+    loc_counts = {n: np.zeros(nloc, dtype=np.int64) for n in names}
+    first = np.full(nloc, len(days), dtype=np.int64)
+    last = np.full(nloc, -1, dtype=np.int64)
     try:
-        written = Counter()
-        years = sorted({d.year for d in days})
-        i0 = 0
-        for y in years:
-            ydays = [d for d in days if d.year == y]
-            _log.info("[%s] pass 2: %d", fspec.name, y)
-            for var in fspec.variables:
-                arr = np.full((len(ydays), len(locations)), np.nan, dtype=np.float32)
-                for k, day in enumerate(ydays):
-                    path = var.input.path(day - dt.timedelta(days=var.input.day_shift))
-                    if not path.exists():
-                        continue
-                    for rec in read_file(path, var.input):
-                        arr[k, index[rec.id]] = rec.value
-                nc.variables[var.name][i0:i0 + len(ydays), :] = arr
-                written[var.name] += int(np.isfinite(arr).sum())
-            i0 += len(ydays)
+        bounds = _year_bounds(days)
+        for var in fspec.variables:
+            dd, kk, vv = (np.frombuffer(a, dtype=t) for a, t in
+                          zip(store[var.name], (np.int32, np.int32, np.float32)))
+            loc = res.key_location[kk]
+            far = loc < 0
+            n_far = int(far.sum())
+            win = _winners(dd, loc, res.key_rank[kk], nloc)
+            n_over = int((~far).sum()) - len(win)
+            wd, wl, wk = dd[win], loc[win], kk[win]
+            supplied += np.bincount(wk, minlength=len(table.keys))
+            loc_counts[var.name] += np.bincount(wl, minlength=nloc)
+            np.minimum.at(first, wl, wd)
+            np.maximum.at(last, wl, wd)
+            for i0, i1 in bounds:
+                a, b = np.searchsorted(wd, [i0, i1])
+                arr = np.full((i1 - i0, nloc), np.nan, dtype=np.float32)
+                arr[wd[a:b] - i0, wl[a:b]] = vv[win[a:b]]
+                nc.variables[var.name][i0:i1, :] = arr
+            _log.info("[%s] %s: %d values written, %d replaced by a higher-priority duplicate, "
+                      "%d dropped (far position)", fspec.name, var.name, len(win), n_over, n_far)
+            del store[var.name]
         nc.close()
     except BaseException:
         nc.close()
         part.unlink(missing_ok=True)
         raise
-    for var in fspec.variables:
-        if written[var.name] != counts[var.name]["accepted"]:
-            raise BuildError(
-                f"[{fspec.name}] {var.name}: {written[var.name]} values written in pass 2, "
-                f"{counts[var.name]['accepted']} accepted in pass 1 (input changed?)"
-            )
     os.replace(part, final)
-    _write_report(report, fspec, locations, matches, grid)
+    member_days = Counter()
+    for k, n in enumerate(supplied):
+        if n:
+            member_days[res.key_member[k]] += int(n)
+    _write_report(report, fspec, locations, matches, grid, days, first, last, loc_counts,
+                  member_days)
     _log.info("[%s] written %s and %s", fspec.name, final, report.name)
     return final
+
+
+def _year_bounds(days: list[dt.date]) -> list[tuple[int, int]]:
+    out, i0 = [], 0
+    for i in range(1, len(days) + 1):
+        if i == len(days) or days[i].year != days[i0].year:
+            out.append((i0, i))
+            i0 = i
+    return out
+
+
+def _winners(day: np.ndarray, loc: np.ndarray, rank: np.ndarray, nloc: int) -> np.ndarray:
+    """Indices of the value kept per (day, location): lowest rank; sorted by day."""
+    ok = np.nonzero(loc >= 0)[0]
+    if ok.size == 0:
+        return ok
+    cell = day[ok].astype(np.int64) * nloc + loc[ok]
+    order = np.lexsort((rank[ok], cell))
+    cs = cell[order]
+    first = np.ones(cs.size, dtype=bool)
+    first[1:] = cs[1:] != cs[:-1]
+    return ok[order[first]]
 
 
 def _create(path, cfg, fspec, locations, grid, geo, ndays, start, end, command):
@@ -240,7 +282,8 @@ def _create(path, cfg, fspec, locations, grid, geo, ndays, start, end, command):
 
 
 def _write_report(path: Path, fspec: FileSpec, locations: list[Location],
-                  matches: list[CellMatch], grid: GeoGrid) -> None:
+                  matches: list[CellMatch], grid: GeoGrid, days, first, last, loc_counts,
+                  member_days: Counter) -> None:
     names = [v.name for v in fspec.variables]
     tmp = path.with_name(path.name + ".part")
     with open(tmp, "w", newline="") as f:
@@ -249,16 +292,19 @@ def _write_report(path: Path, fspec: FileSpec, locations: list[Location],
             ["location", "station_id", "latitude", "longitude", "altitude", "first", "last"]
             + [f"n_{n}" for n in names]
             + ["n_positions", "max_shift_km", "grid_iy", "grid_ix", "grid_distance_km",
-               "moved_to_land", "altitude_minus_grid", "warnings"]
+               "moved_to_land", "altitude_minus_grid", "members", "warnings"]
         )
         for loc, m in zip(locations, matches):
+            i = loc.index
             zgrid = grid.elevation_at(m)
             dz = loc.elev - zgrid if math.isfinite(loc.elev) and math.isfinite(zgrid) else math.nan
+            members = " ".join(f"{s}={member_days.get(s, 0)}" for s in loc.members)
             w.writerow(
-                [loc.index, loc.id, loc.lat, loc.lon, _fmt(loc.elev), loc.first, loc.last]
-                + [loc.counts.get(n, 0) for n in names]
+                [i, loc.id, loc.lat, loc.lon, _fmt(loc.elev),
+                 days[first[i]] if last[i] >= 0 else "", days[last[i]] if last[i] >= 0 else ""]
+                + [int(loc_counts[n][i]) for n in names]
                 + [loc.n_positions, f"{loc.max_shift_km:.3f}", m.iy, m.ix,
-                   _fmt(m.distance_km, 3), int(m.moved_to_land), _fmt(dz, 1),
+                   _fmt(m.distance_km, 3), int(m.moved_to_land), _fmt(dz, 1), members,
                    " ".join(loc.warnings + m.warnings)]
             )
     os.replace(tmp, path)
