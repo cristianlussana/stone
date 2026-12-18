@@ -16,7 +16,7 @@ def test_ngcd_config():
     assert [v.name for v in f0606.variables] == ["t2m", "tp"]
     assert [v.name for v in f1818.variables] == ["mx2t", "mn2t"]
     t2m, tp = f0606.variables
-    assert t2m.input.providers == ["1", "2", "11", "21"] and t2m.input.offset == 273.15
+    assert t2m.input.providers is None and t2m.input.offset == 273.15
     assert tp.input.providers is None and tp.input.offset == 0.0
     assert t2m.input.qc_accept == ["0"]
     assert t2m.attrs["units"] == "K" and "providers" not in t2m.attrs

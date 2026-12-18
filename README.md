@@ -25,6 +25,15 @@ python3 -m stone build --config config/ngcd_v2609_daily.toml --from 2015-12-31 -
 python3 -m stone check /lustre/storeB/project/metkl/klinogrid/wg_daily_observations/metno_ngcd_daily_*_v1.nc
 ```
 
+Long builds (the whole period: ~25 min per file) go to SGE, one array task per file:
+
+```bash
+cd ~/projects/stone
+qsub -t 1-2 sge/build.sh 1961-01-01 2026-07-31      # 0606 and 1818
+qsub -t 1   sge/build.sh 1961-01-01 2026-07-31      # 0606 only
+grep "exit code" /lustre/storeB/project/metkl/klinogrid/wg_daily_observations/logs/build_*.log
+```
+
 No installation step: `python3 -m stone` runs from the repo folder. stone needs Python ≥ 3.11
 (`tomllib`), numpy and netCDF4; `check` and the tests also need xarray and pytest. The anemoi
 venv (`~/venvs/anemoi`) has all of them, and stone installs nothing into it.
@@ -107,11 +116,14 @@ header `sourceId;lat;lon;elev;value;prid;dqc`. Only `dqc = 0`.
 
 | file | NORA3 day definition | variables (NORA3 Zarr names) | NGCD input |
 |---|---|---|---|
-| `metno_ngcd_daily_0606_v1.nc` | D−1 06 → D 06 UTC, label D | `t2m` (K), `tp` (kg m-2) | TG prid 1, 2, 11, 21 (06→06 means only); RR all prids |
+| `metno_ngcd_daily_0606_v1.nc` | D−1 06 → D 06 UTC, label D | `t2m` (K), `tp` (kg m-2) | TG and RR, all prids |
 | `metno_ngcd_daily_1818_v1.nc` | D−1 18 → D 18 UTC, label D | `mx2t`, `mn2t` (K) | TX, TN, all prids |
 
-Temperatures are converted from °C to K (`offset = 273.15`). NGCD TG of the other prids
-(calendar-day means of D−1) are left out: they belong to a calendar-day (0000) file, not built yet.
+Temperatures are converted from °C to K (`offset = 273.15`). Only `dqc = 0` filters the values;
+every provider (prid) is used. NGCD TG of day D is the 06→06 mean where one exists (prids 1, 2,
+11, 21: Frost TAMRR and the TAMRR_06to06 means, ~30 % of the values over 1961–2026) and otherwise
+the calendar-day mean of D−1 (prids 4, 5, 12, 13, 22, 31–34: Frost/FMI TAM, TAM_00to00, ECA&D TG),
+NGCD's own approximation of the 06→06 day (6 h shift). The `t2m` comment says so.
 
 Geoinfo: `/lustre/storeB/project/nwp/weathergen/geoinfos/NORA3_forcings_with_topo_descriptors.nc`,
 all (time, y, x) fields except latitude/longitude; sea → land within 3 cells.

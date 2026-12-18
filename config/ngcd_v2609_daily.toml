@@ -58,13 +58,12 @@ day_definition = "0606: D-1 06 UTC to D 06 UTC, labelled D, stamped D 00:00 UTC"
   [[file.variable]]
   name = "t2m"
   var = "TG"
-  providers = [1, 2, 11, 21]   # 06->06 means only: frost TAMRR, frost/fmi/smhi TAMRR_06to06
   offset = 273.15
   units = "K"
   standard_name = "air_temperature"
   long_name = "daily mean 2 m air temperature"
   cell_methods = "time: mean"
-  comment = "D-1 06 UTC to D 06 UTC (NGCD TG, prids 1, 2, 11, 21)"
+  comment = "NGCD TG, all prids: D-1 06 UTC to D 06 UTC (prids 1, 2, 11, 21: Frost TAMRR, TAMRR_06to06) or, as NGCD's approximation of that day, the calendar-day mean of D-1 (prids 4, 5, 12, 13, 22, 31-34: Frost/FMI TAM, TAM_00to00, ECA&D TG)"
 
   [[file.variable]]
   name = "tp"

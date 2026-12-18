@@ -5,4 +5,4 @@ Reads daily station files (text, one file per variable and day) and writes one n
 file, in the layout read by WeatherGenerator's station reader (DataReaderSynop).
 """
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
